@@ -1,4 +1,4 @@
-name: Deploy English Daily
+name: Deploy English Daily AI
 
 on:
   push:
@@ -13,20 +13,90 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     environment:
       name: github-pages
     steps:
       - uses: actions/checkout@v6
-
       - uses: actions/configure-pages@v5
 
       - name: Extract website
         run: |
           unzip -o English-Daily-GitHub.zip -d site
           test -f site/index.html
+          test -f site/audio-index.js
+
+      - uses: actions/cache@v4
+        id: voices
+        with:
+          path: ai-audio
+          key: kokoro-af-heart-v1-${{ hashFiles('English-Daily-GitHub.zip') }}
+
+      - uses: actions/setup-python@v6
+        if: steps.voices.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.11'
+
+      - name: Install Kokoro AI
+        if: steps.voices.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng ffmpeg
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install kokoro==0.9.4 soundfile numpy
+
+      - name: Generate natural English voice
+        if: steps.voices.outputs.cache-hit != 'true'
+        run: |
+          python - <<'PY'
+          import json, pathlib, subprocess
+          import numpy as np
+          import soundfile as sf
+          import torch
+          from kokoro import KPipeline
+
+          torch.set_num_threads(4)
+          root = pathlib.Path("site")
+          index = (root / "audio-index.js").read_text()
+          samples = json.loads(index.split("=", 1)[1].strip().rstrip(";"))
+          out = pathlib.Path("ai-audio")
+          out.mkdir(exist_ok=True)
+          voice = KPipeline(lang_code="a")
+
+          for i, (text, path) in enumerate(samples.items(), 1):
+              chunks = [np.asarray(a) for _, _, a in
+                        voice(text, voice="af_heart", speed=1.0) if a is not None]
+              if not chunks:
+                  raise RuntimeError(f"No audio for {text}")
+              sf.write("/tmp/sample.wav", np.concatenate(chunks), 24000)
+              target = out / pathlib.Path(path).name
+              subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y",
+                              "-i", "/tmp/sample.wav", "-c:a", "libmp3lame",
+                              "-b:a", "48k", str(target)], check=True)
+              if i % 100 == 0:
+                  print(f"Generated {i}/{len(samples)}", flush=True)
+          print(f"Completed {len(samples)} AI recordings")
+          PY
+
+      - name: Replace sample audio
+        run: |
+          python - <<'PY'
+          import json, pathlib, shutil
+          root = pathlib.Path("site")
+          index = (root / "audio-index.js").read_text()
+          samples = json.loads(index.split("=", 1)[1].strip().rstrip(";"))
+          for path in samples.values():
+              source = pathlib.Path("ai-audio") / pathlib.Path(path).name
+              if not source.exists() or source.stat().st_size < 500:
+                  raise RuntimeError(f"Incomplete audio: {path}")
+              shutil.copyfile(source, root / path)
+          app = root / "app.js"
+          app.write_text(app.read_text().replace(
+              "Flite (tiếng Anh Mỹ), có thể kém tự nhiên hơn giọng thiết bị.",
+              "Kokoro AI (giọng nữ tiếng Anh Mỹ)."))
+          PY
 
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site
-
       - uses: actions/deploy-pages@v4
