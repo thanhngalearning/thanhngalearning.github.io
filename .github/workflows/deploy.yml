@@ -30,7 +30,7 @@ jobs:
         id: voices
         with:
           path: ai-audio
-          key: kokoro-af-heart-v1-${{ hashFiles('English-Daily-GitHub.zip') }}
+          key: kokoro-af-heart-v2-${{ hashFiles('English-Daily-GitHub.zip') }}
 
       - uses: actions/setup-python@v6
         if: steps.voices.outputs.cache-hit != 'true'
@@ -42,8 +42,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y espeak-ng ffmpeg
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install kokoro==0.9.4 soundfile numpy
+          python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install "torch==2.7.1" "transformers==4.51.3" "kokoro==0.9.4" soundfile numpy
+          python -m pip check
+          python -c "import torch; assert callable(torch.jit.script); print(torch.__version__)"
 
       - name: Generate natural English voice
         if: steps.voices.outputs.cache-hit != 'true'
@@ -62,6 +64,10 @@ jobs:
           out = pathlib.Path("ai-audio")
           out.mkdir(exist_ok=True)
           voice = KPipeline(lang_code="a")
+          print("Kokoro model loaded. Testing voice...", flush=True)
+          test = list(voice("Hello, welcome to English Daily.", voice="af_heart"))
+          assert any(a is not None and len(a)>0 for _, _, a in test), "Voice test failed"
+          print("AI voice test passed.", flush=True)
 
           for i, (text, path) in enumerate(samples.items(), 1):
               chunks = [np.asarray(a) for _, _, a in
